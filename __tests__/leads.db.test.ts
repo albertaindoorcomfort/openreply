@@ -67,6 +67,7 @@ import { POST as googleAdsPOST } from "../app/api/forms/google-ads/route";
 import { POST as actionsPOST } from "../app/api/leads/conversations/[id]/actions/route";
 import { POST as feedbackPOST } from "../app/api/relay/v1/feedback/route";
 import { POST as draftsPOST } from "../app/api/relay/v1/conversations/[id]/drafts/route";
+import { POST as serviceActionsPOST } from "../app/api/relay/v1/conversations/[id]/actions/route";
 import { getContactProfile } from "../lib/leads/records";
 import { outlookEmailSender } from "../lib/leads/outlook-sender";
 import { GraphError, type GraphClient } from "../lib/microsoft/graph";
@@ -584,6 +585,32 @@ describe.skipIf(!DATABASE_URL)("lead operations on Postgres", () => {
     expect((await call(grant)).status).toBe(200);
     expect((await call(grantFor(draft, "apr_second"))).status).toBe(409);
     expect((await call("garbage.token")).status).toBe(403);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("CL-3205: AIC OS's service key replies as a person after takeover, notes, closes and hands back", async () => {
+    const key = await mintApiKey("ws_a", "aic-os-inbox", ["inbox:read", "assist:write", "messages:send"]);
+    const readOnly = await mintApiKey("ws_a", "aic-os-ro", ["inbox:read", "assist:write"]);
+    const lead = await ingestInbound(A, email({}, "aicos-actions@example.com"));
+    await takeOver(USER_A, lead.conversationId);
+    const act = (body: unknown, k = key.secret) =>
+      serviceActionsPOST(req("POST", `http://localhost/api/relay/v1/conversations/${lead.conversationId}/actions`, body, { authorization: `Bearer ${k}` }), { params: Promise.resolve({ id: lead.conversationId }) });
+    expect((await act({ action: "staff_draft", body: "Hi, Dana from AIC here.", by: "u_dana" }, readOnly.secret)).status).toBe(403);
+    const made = await act({ action: "staff_draft", body: "Hi, Dana from AIC here.", by: "u_dana" });
+    expect(made.status).toBe(201);
+    const draft = (await made.json()) as { draftId: string; bodySha256: string };
+    const grant = mintSendGrant(SECRET, { approvalId: "apr_staff_1", workspaceId: "ws_a", draftId: draft.draftId, textSha256: draft.bodySha256, approvedBy: "u_dana" });
+    expect(await sendDraftWithGrant(SERVICE_A, draft.draftId, grant)).toMatchObject({ status: "SENT" });
+    expect(sent).toHaveLength(1);
+    expect((await act({ action: "note", body: "Called back, left a voicemail.", by: "u_dana" })).status).toBe(201);
+    const note = await state.db.message.findFirstOrThrow({ where: { conversationId: lead.conversationId, direction: "INTERNAL" } });
+    expect(note).toMatchObject({ kind: "NOTE", authorKind: "SERVICE", authorId: "aicos:u_dana" });
+    expect((await act({ action: "close", by: "u_dana" })).status).toBe(200);
+    expect((await state.db.conversation.findUniqueOrThrow({ where: { id: lead.conversationId } })).status).toBe("CLOSED");
+    expect((await act({ action: "reopen", by: "u_dana" })).status).toBe(200);
+    expect((await act({ action: "resume", by: "u_dana" })).status).toBe(200);
+    expect((await state.db.conversation.findUniqueOrThrow({ where: { id: lead.conversationId } })).mode).toBe("SUPERVISED");
+    expect((await act({ action: "close", by: "bad id with spaces" })).status).toBe(400);
     expect(sent).toHaveLength(1);
   });
 

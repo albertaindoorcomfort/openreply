@@ -250,7 +250,9 @@ export async function sendDraftWithGrant(actor: Actor, draftId: string, grant: s
   if (!draft) throw notFound("Draft");
   if (draft.bodySha256 !== claims.textSha256) throw new LeadError("GRANT_TEXT_MISMATCH", 403, "The draft text differs from what was approved.");
   if (draft.approvalId && draft.approvalId !== claims.approvalId) throw new LeadError("APPROVAL_ALREADY_USED", 409);
-  return executeSend(actor, draftId, { approvalId: claims.approvalId, approvedBy: claims.approvedBy, agentInitiated: true }, now);
+  // A staff member's own draft (written in AIC OS and approved by them) is not stopped by a takeover; AIC OS's
+  // agent drafts still are (CL-3205).
+  return executeSend(actor, draftId, { approvalId: claims.approvalId, approvedBy: claims.approvedBy, agentInitiated: draft.authorKind === "AGENT" }, now);
 }
 
 export const HumanSendSchema = z
